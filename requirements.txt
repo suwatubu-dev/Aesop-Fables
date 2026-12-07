@@ -3,3 +3,4 @@ uvicorn
 edge-tts>=7.0.0
 gTTS
 pydantic
+python-multipart
