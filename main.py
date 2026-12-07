@@ -42,11 +42,26 @@ async def generate_tts(req: TTSRequest):
     except Exception:
         pass
 
-    # วิธีที่ 2: สลับไปใช้ gTTS พร้อมหน่วงเวลาสุ่มเล็กน้อยเพื่อลดโอกาสติด 429
+    # วิธีที่ 2: แบ่งข้อความเป็นท่อนสั้นๆ แล้วให้ gTTS อ่านทีละท่อน (ลดโอกาสติด 429)
     try:
-        time.sleep(random.uniform(1.0, 2.5))
-        tts = gTTS(text=req.text, lang='th', slow=False)
-        tts.save(output_file)
+        chunks = [c.strip() for c in req.text.split(' ') if c.strip()]
+        sentences = []
+        current = ""
+        for word in chunks:
+            if len(current) + len(word) < 100:
+                current += " " + word
+            else:
+                sentences.append(current.strip())
+                current = word
+        if current:
+            sentences.append(current.strip())
+
+        with open(output_file, "wb") as f:
+            for s in sentences:
+                time.sleep(random.uniform(0.8, 1.8))
+                tts = gTTS(text=s, lang='th', slow=False)
+                tts.write_to_fp(f)
+
         if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
             raise Exception("gTTS failed to generate audio.")
         return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
