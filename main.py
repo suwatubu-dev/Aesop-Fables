@@ -1,12 +1,16 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import edge_tts
 from gtts import gTTS
+import subprocess
 import uuid
 import os
 
 app = FastAPI()
+
+# เพิ่ม Path ของ FFmpeg ให้ระบบรู้จัก
+os.environ["PATH"] += os.pathsep + "/opt/render/project/.render/ffmpeg"
 
 class TTSRequest(BaseModel):
     text: str
@@ -20,28 +24,73 @@ def health_check():
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
     output_file = f"/tmp/{uuid.uuid4()}.mp3"
-    
-    # วิธีที่ 1: ลองใช้ edge-tts ก่อน (พร้อมระบบลองใหม่)
     try:
-        communicate = edge_tts.Communicate(
-            text=req.text, 
-            voice=req.voice, 
-            rate=req.rate,
-            max_retries=2,
-            retry_delay=1.0
-        )
+        communicate = edge_tts.Communicate(text=req.text, voice=req.voice, rate=req.rate, max_retries=2, retry_delay=1.0)
         await communicate.save(output_file)
         if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
             return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
     except Exception:
-        pass  # หากถูกบล็อก IP ให้ข้ามไปใช้วิธีที่ 2 ทันที
+        pass
 
-    # วิธีที่ 2: ใช้ gTTS (Google TTS ภาษาไทย - เสถียรมาก ไม่โดนบล็อก IP บน Render)
     try:
         tts = gTTS(text=req.text, lang='th', slow=False)
         tts.save(output_file)
-        if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
-            raise Exception("gTTS failed to generate audio.")
         return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/render-video")
+async def render_video(
+    img1: UploadFile = File(...),
+    img2: UploadFile = File(...),
+    img3: UploadFile = File(...),
+    img4: UploadFile = File(...),
+    audio: UploadFile = File(...)
+):
+    job_id = str(uuid.uuid4())
+    work_dir = f"/tmp/{job_id}"
+    os.makedirs(work_dir, exist_ok=True)
+    
+    try:
+        # บันทึกไฟล์รูปและเสียงลงเครื่องชั่วคราว
+        img_paths = []
+        for idx, img in enumerate([img1, img2, img3, img4], 1):
+            p = f"{work_dir}/img{idx}.jpg"
+            with open(p, "wb") as f:
+                f.write(await img.read())
+            img_paths.append(p)
+            
+        audio_path = f"{work_dir}/audio.mp3"
+        with open(audio_path, "wb") as f:
+            f.write(await audio.read())
+            
+        # คำนวณความยาวเสียงพากย์จริง เพื่อหารแบ่งเวลาให้ภาพทั้ง 4 ฉากพอดีกันเป๊ะ
+        probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path]
+        total_duration = float(subprocess.check_output(probe_cmd).decode().strip())
+        scene_duration = (total_duration + 1.0) / 4.0  # เผื่อเวลาท้ายคลิป 1 วินาที
+        
+        # สร้างไฟล์รายการภาพสำหรับ FFmpeg
+        list_file = f"{work_dir}/images.txt"
+        with open(list_file, "w") as f:
+            for p in img_paths:
+                f.write(f"file '{p}'\nduration {scene_duration}\n")
+            f.write(f"file '{img_paths[-1]}'\n")
+            
+        output_mp4 = f"{work_dir}/final_reel.mp4"
+        
+        # สั่ง FFmpeg รวมภาพ + เสียง เป็นวิดีโอแนวตั้ง 1080x1920 พร้อมอัปโหลดขึ้น Facebook Reels
+        ffmpeg_cmd = [
+            "ffmpeg", "-y",
+            "-f", "concat", "-safe", "0", "-i", list_file,
+            "-i", audio_path,
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-r", "30",
+            "-c:a", "aac", "-b:a", "128k",
+            "-shortest",
+            output_mp4
+        ]
+        subprocess.run(ffmpeg_cmd, check=True)
+        
+        return FileResponse(output_mp4, media_type="video/mp4", filename="aesop_reel.mp4")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
