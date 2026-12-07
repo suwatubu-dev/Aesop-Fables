@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import edge_tts
@@ -18,7 +18,14 @@ def health_check():
 
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
-    output_file = f"/tmp/{uuid.uuid4()}.mp3"
-    communicate = edge_tts.Communicate(req.text, req.voice, rate=req.rate)
-    await communicate.save(output_file)
-    return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
+    try:
+        output_file = f"/tmp/{uuid.uuid4()}.mp3"
+        communicate = edge_tts.Communicate(text=req.text, voice=req.voice, rate=req.rate)
+        await communicate.save(output_file)
+        
+        if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
+            raise Exception("Audio file was not generated.")
+            
+        return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
