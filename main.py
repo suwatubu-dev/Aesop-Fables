@@ -1,5 +1,5 @@
 from fastapi import FastAPI, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 import edge_tts
 from gtts import gTTS
@@ -22,6 +22,23 @@ class TTSRequest(BaseModel):
 @app.get("/")
 def health_check():
     return {"status": "ok"}
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    return """
+    <!DOCTYPE html>
+    <html lang="th">
+      <head>
+        <meta charset="UTF-8">
+        <title>Privacy Policy - นิทานอีสป สอนใจเด็ก</title>
+      </head>
+      <body style="font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.6;">
+        <h1>นโยบายความเป็นส่วนตัว (Privacy Policy)</h1>
+        <p>แอปพลิเคชันนี้ใช้สำหรับสร้างและเผยแพร่วิดีโอนิทานอีสปเพื่อการศึกษาและความบันเทิงบนเพจ Facebook ของผู้ดูแลระบบเท่านั้น ไม่มีการจัดเก็บ เปิดเผย หรือนำข้อมูลส่วนบุคคลของผู้ใช้งานภายนอกไปใช้ในทางพาณิชย์แต่อย่างใด</p>
+        <p>ติดต่อผู้ดูแลระบบ: เพจ นิทานอีสป สอนใจเด็ก</p>
+      </body>
+    </html>
+    """
 
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
