@@ -5,6 +5,8 @@ import edge_tts
 from gtts import gTTS
 import subprocess
 import uuid
+import time
+import random
 import os
 
 app = FastAPI()
@@ -24,17 +26,29 @@ def health_check():
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
     output_file = f"/tmp/{uuid.uuid4()}.mp3"
+    
+    # วิธีที่ 1: ลองใช้ edge-tts ก่อน
     try:
-        communicate = edge_tts.Communicate(text=req.text, voice=req.voice, rate=req.rate, max_retries=2, retry_delay=1.0)
+        communicate = edge_tts.Communicate(
+            text=req.text, 
+            voice=req.voice, 
+            rate=req.rate, 
+            max_retries=2, 
+            retry_delay=1.0
+        )
         await communicate.save(output_file)
         if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
             return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
     except Exception:
         pass
 
+    # วิธีที่ 2: สลับไปใช้ gTTS พร้อมหน่วงเวลาสุ่มเล็กน้อยเพื่อลดโอกาสติด 429
     try:
+        time.sleep(random.uniform(1.0, 2.5))
         tts = gTTS(text=req.text, lang='th', slow=False)
         tts.save(output_file)
+        if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
+            raise Exception("gTTS failed to generate audio.")
         return FileResponse(output_file, media_type="audio/mpeg", filename="voice.mp3")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -65,7 +79,12 @@ async def render_video(
             f.write(await audio.read())
             
         # คำนวณความยาวเสียงพากย์จริง เพื่อหารแบ่งเวลาให้ภาพทั้ง 4 ฉากพอดีกันเป๊ะ
-        probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path]
+        probe_cmd = [
+            "ffprobe", "-v", "error", 
+            "-show_entries", "format=duration", 
+            "-of", "default=noprint_wrappers=1:nokey=1", 
+            audio_path
+        ]
         total_duration = float(subprocess.check_output(probe_cmd).decode().strip())
         scene_duration = (total_duration + 1.0) / 4.0  # เผื่อเวลาท้ายคลิป 1 วินาที
         
@@ -78,14 +97,15 @@ async def render_video(
             
         output_mp4 = f"{work_dir}/final_reel.mp4"
         
-        # สั่ง FFmpeg รวมภาพ + เสียง เป็นวิดีโอแนวตั้ง 1080x1920 พร้อมอัปโหลดขึ้น Facebook Reels
+        # สั่ง FFmpeg รวมภาพ + เสียง เป็นวิดีโอแนวตั้ง HD 720x1280 (ประหยัด RAM 512MB และเรนเดอร์ไว)
         ffmpeg_cmd = [
             "ffmpeg", "-y",
+            "-threads", "1",
             "-f", "concat", "-safe", "0", "-i", list_file,
             "-i", audio_path,
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,format=yuv420p",
-            "-c:v", "libx264", "-preset", "ultrafast", "-r", "30",
-            "-c:a", "aac", "-b:a", "128k",
+            "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-r", "24",
+            "-c:a", "aac", "-b:a", "96k",
             "-shortest",
             output_mp4
         ]
